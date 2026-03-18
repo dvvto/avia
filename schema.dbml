@@ -1,0 +1,108 @@
+// Flight Booking System - Database Schema
+// Two separate databases for microservices architecture
+
+Project flight_booking_system {
+  database_type: 'PostgreSQL'
+  Note: 'Distributed flight booking system with Flight Service and Booking Service'
+}
+
+// ============================================
+// FLIGHT SERVICE DATABASE
+// ============================================
+
+Table flight {
+  id bigserial [pk, increment]
+  flight_number varchar(10) [not null, note: 'e.g., SU1234']
+  airline varchar(100) [not null, note: 'e.g., Aeroflot']
+  origin varchar(3) [not null, note: 'IATA code, e.g., VKO']
+  destination varchar(3) [not null, note: 'IATA code, e.g., LED']
+  departure_time timestamp [not null]
+  arrival_time timestamp [not null]
+  departure_date date [not null, note: 'Extracted from departure_time for indexing']
+  total_seats integer [not null, note: 'Must be > 0']
+  available_seats integer [not null, note: 'Must be >= 0']
+  price decimal(10,2) [not null, note: 'Must be > 0']
+  status varchar(20) [not null, default: 'SCHEDULED', note: 'SCHEDULED, DEPARTED, CANCELLED, COMPLETED']
+  created_at timestamp [not null, default: `now()`]
+  updated_at timestamp [not null, default: `now()`]
+  
+  Indexes {
+    (flight_number, departure_date) [unique, name: 'idx_flight_unique']
+    (origin, destination, departure_date, status) [name: 'idx_flight_search']
+    status [name: 'idx_flight_status']
+    departure_time [name: 'idx_flight_departure']
+  }
+  
+  Note: 'Core flight information with seat availability tracking'
+}
+
+Table seat_reservation {
+  id bigserial [pk, increment]
+  flight_id bigint [not null, ref: > flight.id]
+  booking_id bigint [not null, unique, note: 'Foreign key to Booking Service booking.id']
+  seat_count integer [not null, note: 'Number of seats reserved']
+  status varchar(20) [not null, default: 'ACTIVE', note: 'ACTIVE, RELEASED, EXPIRED']
+  reserved_at timestamp [not null, default: `now()`]
+  expires_at timestamp [null, note: 'Optional expiration for temporary holds']
+  released_at timestamp [null]
+  
+  Indexes {
+    flight_id [name: 'idx_reservation_flight']
+    booking_id [unique, name: 'idx_reservation_booking']
+    status [name: 'idx_reservation_status']
+    expires_at [name: 'idx_reservation_expiry']
+  }
+  
+  Note: 'Tracks seat reservations linked to bookings in Booking Service'
+}
+
+// ============================================
+// BOOKING SERVICE DATABASE
+// ============================================
+
+Table booking {
+  id bigserial [pk, increment]
+  user_id bigint [not null, note: 'Reference to User Service or local user table']
+  flight_id bigint [not null, note: 'Reference to Flight Service flight.id']
+  passenger_name varchar(255) [not null]
+  passenger_email varchar(255) [not null]
+  seat_count integer [not null, note: 'Number of seats booked']
+  total_price decimal(10,2) [not null, note: 'Price snapshot at booking time']
+  status varchar(20) [not null, default: 'CONFIRMED', note: 'CONFIRMED, CANCELLED']
+  booking_reference varchar(10) [not null, unique, note: 'Human-readable booking code, e.g., ABC123']
+  created_at timestamp [not null, default: `now()`]
+  updated_at timestamp [not null, default: `now()`]
+  cancelled_at timestamp [null]
+  
+  Indexes {
+    user_id [name: 'idx_booking_user']
+    flight_id [name: 'idx_booking_flight']
+    booking_reference [unique, name: 'idx_booking_reference']
+    status [name: 'idx_booking_status']
+    created_at [name: 'idx_booking_created']
+  }
+  
+  Note: 'Booking records with price snapshot and passenger details'
+}
+
+// ============================================
+// CONSTRAINTS AND BUSINESS RULES
+// ============================================
+
+// Flight Service Constraints:
+// - CHECK (total_seats > 0)
+// - CHECK (available_seats >= 0)
+// - CHECK (available_seats <= total_seats)
+// - CHECK (price > 0)
+// - CHECK (arrival_time > departure_time)
+// - CHECK (status IN ('SCHEDULED', 'DEPARTED', 'CANCELLED', 'COMPLETED'))
+
+// Seat Reservation Constraints:
+// - CHECK (seat_count > 0)
+// - CHECK (status IN ('ACTIVE', 'RELEASED', 'EXPIRED'))
+
+// Booking Service Constraints:
+// - CHECK (seat_count > 0)
+// - CHECK (total_price > 0)
+// - CHECK (status IN ('CONFIRMED', 'CANCELLED'))
+// - CHECK (passenger_email ~* '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$')

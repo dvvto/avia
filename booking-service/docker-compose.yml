@@ -1,0 +1,53 @@
+version: '3.8'
+
+services:
+  # PostgreSQL database for Booking Service
+  booking-db:
+    image: postgres:15-alpine
+    container_name: booking-db
+    environment:
+      POSTGRES_DB: booking_db
+      POSTGRES_USER: booking_user
+      POSTGRES_PASSWORD: booking_pass
+    ports:
+      - "5433:5432"
+    volumes:
+      - booking_db_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U booking_user -d booking_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - booking-network
+
+  # Booking Service API
+  booking-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: booking-service
+    environment:
+      DATABASE_URL: postgresql+asyncpg://booking_user:booking_pass@booking-db:5432/booking_db
+      FLIGHT_SERVICE_URL: host.docker.internal:50051
+      JWT_SECRET: dev-secret-key-change-in-production
+      API_PORT: 8000
+      LOG_LEVEL: INFO
+      ENVIRONMENT: development
+    ports:
+      - "8000:8000"
+    depends_on:
+      booking-db:
+        condition: service_healthy
+    networks:
+      - booking-network
+    restart: unless-stopped
+
+volumes:
+  booking_db_data:
+    driver: local
+
+networks:
+  booking-network:
+    driver: bridge

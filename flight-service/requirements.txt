@@ -1,0 +1,22 @@
+# gRPC dependencies
+grpcio==1.60.0
+grpcio-tools==1.60.0
+grpcio-reflection==1.60.0
+
+# Database dependencies
+SQLAlchemy==2.0.25
+asyncpg==0.29.0
+psycopg2-binary==2.9.9
+
+# Redis dependencies
+redis==5.0.1
+
+# JWT authentication
+PyJWT==2.8.0
+cryptography==41.0.7
+
+# Environment variables
+python-dotenv==1.0.0
+
+# Logging and utilities
+python-json-logger==2.0.7

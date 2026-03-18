@@ -1,0 +1,179 @@
+syntax = "proto3";
+
+package flight.v1;
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+
+option go_package = "github.com/yourorg/flight-service/api/v1;flightv1";
+option java_package = "com.yourorg.flight.v1";
+option java_multiple_files = true;
+
+// FlightService provides flight management and seat reservation operations
+service FlightService {
+  // SearchFlights returns a list of scheduled flights matching the search criteria
+  rpc SearchFlights(SearchFlightsRequest) returns (SearchFlightsResponse);
+  
+  // GetFlight retrieves a single flight by ID
+  // Returns NOT_FOUND if the flight does not exist
+  rpc GetFlight(GetFlightRequest) returns (Flight);
+  
+  // ReserveSeats atomically reserves seats for a booking
+  // Returns RESOURCE_EXHAUSTED if insufficient seats are available
+  // Returns ALREADY_EXISTS if booking_id already has a reservation
+  rpc ReserveSeats(ReserveSeatsRequest) returns (ReserveSeatsResponse);
+  
+  // ReleaseReservation releases a seat reservation and returns seats to availability
+  // Returns NOT_FOUND if the reservation does not exist
+  // Idempotent - multiple calls with same booking_id are safe
+  rpc ReleaseReservation(ReleaseReservationRequest) returns (ReleaseReservationResponse);
+  
+  // GetReservation retrieves reservation details by booking_id
+  // Returns NOT_FOUND if the reservation does not exist
+  rpc GetReservation(GetReservationRequest) returns (SeatReservation);
+}
+
+// ============================================
+// SEARCH FLIGHTS
+// ============================================
+
+message SearchFlightsRequest {
+  string origin = 1;              // Required: IATA code (e.g., "VKO")
+  string destination = 2;         // Required: IATA code (e.g., "LED")
+  string date = 3;                // Optional: Date in YYYY-MM-DD format
+  int32 page_size = 4;            // Optional: Max results per page (default: 50, max: 100)
+  string page_token = 5;          // Optional: Token for pagination
+}
+
+message SearchFlightsResponse {
+  repeated Flight flights = 1;
+  string next_page_token = 2;     // Empty if no more results
+  int32 total_count = 3;          // Total matching flights
+}
+
+// ============================================
+// GET FLIGHT
+// ============================================
+
+message GetFlightRequest {
+  int64 flight_id = 1;            // Required: Flight ID
+}
+
+// ============================================
+// RESERVE SEATS
+// ============================================
+
+message ReserveSeatsRequest {
+  int64 flight_id = 1;            // Required: Flight ID
+  int64 booking_id = 2;           // Required: Booking ID from Booking Service
+  int32 seat_count = 3;           // Required: Number of seats to reserve (must be > 0)
+  int32 hold_duration_seconds = 4; // Optional: Temporary hold duration (0 = permanent)
+}
+
+message ReserveSeatsResponse {
+  int64 reservation_id = 1;       // ID of the created reservation
+  ReservationStatus status = 2;   // Status of the reservation
+  google.protobuf.Timestamp reserved_at = 3;
+  google.protobuf.Timestamp expires_at = 4; // Null if permanent reservation
+  int32 remaining_seats = 5;      // Remaining available seats on the flight
+}
+
+// ============================================
+// RELEASE RESERVATION
+// ============================================
+
+message ReleaseReservationRequest {
+  int64 booking_id = 1;           // Required: Booking ID
+}
+
+message ReleaseReservationResponse {
+  bool success = 1;
+  int32 seats_released = 2;       // Number of seats returned to availability
+  int32 new_available_seats = 3;  // Updated available seats count
+}
+
+// ============================================
+// GET RESERVATION
+// ============================================
+
+message GetReservationRequest {
+  int64 booking_id = 1;           // Required: Booking ID
+}
+
+// ============================================
+// DATA MODELS
+// ============================================
+
+message Flight {
+  int64 id = 1;
+  string flight_number = 2;
+  string airline = 3;
+  string origin = 4;              // IATA code
+  string destination = 5;         // IATA code
+  google.protobuf.Timestamp departure_time = 6;
+  google.protobuf.Timestamp arrival_time = 7;
+  int32 total_seats = 8;
+  int32 available_seats = 9;
+  double price = 10;              // Price in base currency
+  FlightStatus status = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp updated_at = 13;
+}
+
+message SeatReservation {
+  int64 id = 1;
+  int64 flight_id = 2;
+  int64 booking_id = 3;
+  int32 seat_count = 4;
+  ReservationStatus status = 5;
+  google.protobuf.Timestamp reserved_at = 6;
+  google.protobuf.Timestamp expires_at = 7;  // Null for permanent reservations
+  google.protobuf.Timestamp released_at = 8; // Null if not released
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+enum FlightStatus {
+  FLIGHT_STATUS_UNSPECIFIED = 0;
+  FLIGHT_STATUS_SCHEDULED = 1;    // Flight is scheduled and bookable
+  FLIGHT_STATUS_DEPARTED = 2;     // Flight has departed
+  FLIGHT_STATUS_CANCELLED = 3;    // Flight is cancelled
+  FLIGHT_STATUS_COMPLETED = 4;    // Flight has completed
+}
+
+enum ReservationStatus {
+  RESERVATION_STATUS_UNSPECIFIED = 0;
+  RESERVATION_STATUS_ACTIVE = 1;   // Reservation is active
+  RESERVATION_STATUS_RELEASED = 2; // Reservation has been released
+  RESERVATION_STATUS_EXPIRED = 3;  // Temporary hold has expired
+}
+
+// ============================================
+// ERROR CODES
+// ============================================
+
+// Standard gRPC status codes used by this service:
+//
+// OK (0): Success
+// CANCELLED (1): Operation cancelled by client
+// UNKNOWN (2): Unknown error
+// INVALID_ARGUMENT (3): Invalid request parameters
+//   - Missing required fields
+//   - Invalid IATA codes
+//   - seat_count <= 0
+// NOT_FOUND (5): Resource not found
+//   - GetFlight: Flight does not exist
+//   - ReleaseReservation: Reservation does not exist
+//   - GetReservation: Reservation does not exist
+// ALREADY_EXISTS (6): Resource already exists
+//   - ReserveSeats: booking_id already has a reservation
+// RESOURCE_EXHAUSTED (8): Insufficient resources
+//   - ReserveSeats: Not enough available seats
+// FAILED_PRECONDITION (9): Operation rejected due to system state
+//   - ReserveSeats: Flight is not in SCHEDULED status
+// UNAUTHENTICATED (16): Missing or invalid authentication
+//   - All methods require valid authentication metadata
+// INTERNAL (13): Internal server error
+// UNAVAILABLE (14): Service temporarily unavailable

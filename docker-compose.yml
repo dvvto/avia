@@ -1,0 +1,271 @@
+version: '3.8'
+
+services:
+  # ============================================
+  # PostgreSQL Database for Flight Service
+  # ============================================
+  flight-postgres:
+    image: postgres:15-alpine
+    container_name: flight-postgres
+    environment:
+      POSTGRES_USER: ${FLIGHT_DB_USER}
+      POSTGRES_PASSWORD: ${FLIGHT_DB_PASSWORD}
+      POSTGRES_DB: ${FLIGHT_DB_NAME}
+    ports:
+      - "5432:5432"
+    volumes:
+      - flight-db-data:/var/lib/postgresql/data
+      - ./flight-service/migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${FLIGHT_DB_USER} -d ${FLIGHT_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - avia-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ============================================
+  # PostgreSQL Database for Booking Service
+  # ============================================
+  booking-postgres:
+    image: postgres:15-alpine
+    container_name: booking-postgres
+    environment:
+      POSTGRES_USER: ${BOOKING_DB_USER}
+      POSTGRES_PASSWORD: ${BOOKING_DB_PASSWORD}
+      POSTGRES_DB: ${BOOKING_DB_NAME}
+    ports:
+      - "5433:5432"
+    volumes:
+      - booking-db-data:/var/lib/postgresql/data
+      - ./booking-service/migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${BOOKING_DB_USER} -d ${BOOKING_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - avia-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ============================================
+  # Redis Cache for Flight Service
+  # ============================================
+  redis:
+    image: redis:7-alpine
+    container_name: flight-redis
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "${REDIS_PORT}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - avia-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ============================================
+  # Flight Service (gRPC)
+  # ============================================
+  flight-service:
+    build:
+      context: ./flight-service
+      dockerfile: Dockerfile
+    container_name: flight-service
+    environment:
+      DATABASE_URL: postgresql://${FLIGHT_DB_USER}:${FLIGHT_DB_PASSWORD}@flight-postgres:${FLIGHT_DB_PORT}/${FLIGHT_DB_NAME}
+      REDIS_URL: redis://redis:${REDIS_PORT}/0
+      JWT_SECRET: ${JWT_SECRET}
+      GRPC_PORT: ${FLIGHT_GRPC_PORT}
+      LOG_LEVEL: INFO
+    ports:
+      - "${FLIGHT_GRPC_PORT}:50051"
+    depends_on:
+      flight-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - avia-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import grpc; channel = grpc.insecure_channel(\"localhost:50051\"); channel.close()' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ============================================
+  # Booking Service (REST API)
+  # ============================================
+  booking-service:
+    build:
+      context: ./booking-service
+      dockerfile: Dockerfile
+    container_name: booking-service
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${BOOKING_DB_USER}:${BOOKING_DB_PASSWORD}@booking-postgres:${BOOKING_DB_PORT}/${BOOKING_DB_NAME}
+      FLIGHT_SERVICE_URL: ${FLIGHT_SERVICE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      API_PORT: ${BOOKING_API_PORT}
+      LOG_LEVEL: INFO
+      ENVIRONMENT: production
+    ports:
+      - "${BOOKING_API_PORT}:8000"
+    depends_on:
+      booking-postgres:
+        condition: service_healthy
+      flight-service:
+        condition: service_started
+    networks:
+      - avia-network
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ============================================
+  # Optional: Redis Commander (Web UI for Redis)
+  # ============================================
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: redis-commander
+    environment:
+      REDIS_HOSTS: local:redis:6379
+    ports:
+      - "8081:8081"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - avia-network
+    profiles:
+      - debug
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  # ============================================
+  # Optional: pgAdmin (Web UI for PostgreSQL)
+  # ============================================
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@avia.local
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    ports:
+      - "5050:80"
+    depends_on:
+      - flight-postgres
+      - booking-postgres
+    networks:
+      - avia-network
+    profiles:
+      - debug
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+# ============================================
+# Networks
+# ============================================
+networks:
+  avia-network:
+    driver: bridge
+    name: avia-network
+
+# ============================================
+# Volumes
+# ============================================
+volumes:
+  flight-db-data:
+    driver: local
+    name: flight-db-data
+  booking-db-data:
+    driver: local
+    name: booking-db-data
+  redis-data:
+    driver: local
+    name: redis-data
